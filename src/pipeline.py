@@ -11,15 +11,18 @@ Connects:
 import csv
 import io
 import json
+import time
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
 
 class ImpellerQCPipeline:
-    def __init__(self, base_dir="."):
-        self.base_dir = Path(base_dir)
+    def __init__(self, base_dir=None):
+        self.base_dir = Path(base_dir) if base_dir is not None else ROOT_DIR
         self.output_dir = self.base_dir / "outputs"
 
         # Paths
@@ -44,9 +47,11 @@ class ImpellerQCPipeline:
         self.pass_threshold = float(chosen.get("pass_threshold", 0.50))
         self.hold_threshold = float(chosen.get("hold_threshold", 0.76))
 
-        # Lazy model references
+        # Lazy model references & compiled tf.function inference wrappers
         self._checker_model = None
         self._defect_model = None
+        self._checker_infer_fn = None
+        self._defect_infer_fn = None
         self._tf_available = None
 
         # Invocation counters to verify strict stage separation
@@ -98,11 +103,27 @@ class ImpellerQCPipeline:
                 "defective_prob": defect_scores.get(k),
             }
 
+    @staticmethod
+    def _build_compiled_infer_fn(model):
+        """Compile a fixed-signature @tf.function inference callable and warm it up once."""
+        import tensorflow as tf
+
+        @tf.function(
+            input_signature=[tf.TensorSpec(shape=(1, 160, 160, 3), dtype=tf.float32)]
+        )
+        def _infer(x):
+            return model(x, training=False)
+
+        # One-time graph trace and CPU warmup before per-call latency measurement
+        _ = _infer(tf.zeros((1, 160, 160, 3), dtype=tf.float32))
+        return _infer
+
     def _get_checker_model(self):
         if self._checker_model is None and self._check_tf():
             from tensorflow import keras
             print(f"Loading Input Checker Model from {self.checker_model_path}...")
             self._checker_model = keras.models.load_model(self.checker_model_path)
+            self._checker_infer_fn = self._build_compiled_infer_fn(self._checker_model)
         return self._checker_model
 
     def _get_defect_model(self):
@@ -110,6 +131,7 @@ class ImpellerQCPipeline:
             from tensorflow import keras
             print(f"Loading Defect Inspection Model from {self.defect_model_path}...")
             self._defect_model = keras.models.load_model(self.defect_model_path)
+            self._defect_infer_fn = self._build_compiled_infer_fn(self._defect_model)
         return self._defect_model
 
     @staticmethod
@@ -133,15 +155,21 @@ class ImpellerQCPipeline:
 
     def check_eligibility(self, image_data, filename=None):
         """Run ONLY Stage 1: Photo eligibility gatekeeper. Never touches Stage 2 defect model."""
+        # Pre-load Stage 1 model before timing so latency_ms reflects inference, not one-time cold load.
+        checker_model = self._get_checker_model()
+        t0 = time.perf_counter()
         pil_img, file_key = self._prepare_image(image_data, filename)
         known_supp = self._known_scores.get(file_key, {}).get("supported_prob")
 
         p_supp = None
-        checker_model = self._get_checker_model()
         if checker_model is not None:
+            import tensorflow as tf
+
             resized = pil_img.resize((160, 160), Image.Resampling.BILINEAR)
-            x_arr = np.expand_dims(np.asarray(resized, dtype=np.uint8), axis=0)
-            p_supp = float(checker_model.predict(x_arr, verbose=0)[0, 0])
+            x_arr = np.expand_dims(np.asarray(resized, dtype=np.float32), axis=0)
+            p_supp = float(
+                self._checker_infer_fn(tf.constant(x_arr, dtype=tf.float32)).numpy()[0, 0]
+            )
         elif known_supp is not None:
             p_supp = float(known_supp)
         else:
@@ -152,6 +180,7 @@ class ImpellerQCPipeline:
 
         self.checker_call_count += 1
         is_supported = p_supp >= self.gate_threshold
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
         if not is_supported:
             return {
@@ -164,6 +193,7 @@ class ImpellerQCPipeline:
                 "action_label": "Unsupported Image",
                 "next_action": "Please upload a clear top-view photo of a pump impeller.",
                 "message": "Please upload a clear top-view photo of a pump impeller.",
+                "latency_ms": latency_ms,
             }
 
         return {
@@ -174,22 +204,29 @@ class ImpellerQCPipeline:
             "threshold": self.gate_threshold,
             "decision": "Accepted (Supported Impeller)",
             "message": "This photo can be checked for defects.",
+            "latency_ms": latency_ms,
         }
 
     def check_defects(self, image_data, filename=None, gatekeeper_result=None):
         """Run Stage 2: Defect Classifier (invoke ONLY when user clicks 'Check for defects')."""
-        pil_img, file_key = self._prepare_image(image_data, filename)
         if gatekeeper_result is None:
             gatekeeper_result = self.check_eligibility(image_data, filename=filename)
 
+        # Pre-load Stage 2 model before timing so latency_ms reflects inference, not one-time cold load.
+        defect_model = self._get_defect_model()
+        t0 = time.perf_counter()
+        pil_img, file_key = self._prepare_image(image_data, filename)
         known_def = self._known_scores.get(file_key, {}).get("defective_prob")
 
         p_def = None
-        defect_model = self._get_defect_model()
         if defect_model is not None:
+            import tensorflow as tf
+
             resized = pil_img.resize((160, 160), Image.Resampling.BILINEAR)
-            x_arr = np.expand_dims(np.asarray(resized, dtype=np.uint8), axis=0)
-            p_def = float(defect_model.predict(x_arr, verbose=0)[0, 0])
+            x_arr = np.expand_dims(np.asarray(resized, dtype=np.float32), axis=0)
+            p_def = float(
+                self._defect_infer_fn(tf.constant(x_arr, dtype=tf.float32)).numpy()[0, 0]
+            )
         elif known_def is not None:
             p_def = float(known_def)
         else:
@@ -226,6 +263,8 @@ class ImpellerQCPipeline:
                 f"[{self.pass_threshold:.2f}, {self.hold_threshold:.2f})."
             )
 
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
         return {
             "status": "ACCEPTED",
             "gatekeeper": gatekeeper_result,
@@ -237,17 +276,21 @@ class ImpellerQCPipeline:
                 "hold_threshold": self.hold_threshold,
                 "action": action,
                 "decision": action,
+                "latency_ms": latency_ms,
             },
             "final_action": action_code,
             "action_label": action,
             "next_action": next_action,
             "ui_color": ui_color,
             "message": message,
+            "latency_ms": latency_ms,
         }
 
     def inspect(self, image_data, filename=None):
-        """Convenience full two-stage inspection: Gatekeeper -> Defect Detector."""
+        """Primary automated two-stage inspection: Gatekeeper -> Defect Detector."""
         gatekeeper_result = self.check_eligibility(image_data, filename=filename)
+        stage1_ms = float(gatekeeper_result["latency_ms"])
+
         if not gatekeeper_result["accepted"]:
             return {
                 "status": "BLOCKED",
@@ -261,5 +304,16 @@ class ImpellerQCPipeline:
                 "next_action": "Please upload a clear top-view photo of a pump impeller.",
                 "ui_color": "crimson",
                 "message": "Please upload a clear top-view photo of a pump impeller.",
+                "stage1_latency_ms": stage1_ms,
+                "stage2_latency_ms": None,
+                "total_latency_ms": round(stage1_ms, 2),
             }
-        return self.check_defects(image_data, filename=filename, gatekeeper_result=gatekeeper_result)
+
+        result = self.check_defects(
+            image_data, filename=filename, gatekeeper_result=gatekeeper_result
+        )
+        stage2_ms = float(result["latency_ms"])
+        result["stage1_latency_ms"] = stage1_ms
+        result["stage2_latency_ms"] = stage2_ms
+        result["total_latency_ms"] = round(stage1_ms + stage2_ms, 2)
+        return result

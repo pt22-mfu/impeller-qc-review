@@ -1,0 +1,445 @@
+{
+  "name": "Impeller QC Smart Factory Router",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "impeller-qc",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1b2c3d4-1001-4000-8000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        360
+      ],
+      "webhookId": "impeller-qc-webhook"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-hold",
+                    "leftValue": "={{ $json.body.decision.route }}",
+                    "rightValue": "HOLD",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "HOLD"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-review",
+                    "leftValue": "={{ $json.body.decision.route }}",
+                    "rightValue": "MANUAL_REVIEW",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "MANUAL_REVIEW"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-pass",
+                    "leftValue": "={{ $json.body.decision.route }}",
+                    "rightValue": "PASS",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "PASS"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-unsupported",
+                    "leftValue": "={{ $json.body.decision.route }}",
+                    "rightValue": "UNSUPPORTED",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "UNSUPPORTED"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-1002-4000-8000-000000000002",
+      "name": "Route by QC Decision",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        480,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "hold-alert-channel",
+              "name": "alert_channel",
+              "value": "supervisor-slack-telegram-email-template",
+              "type": "string"
+            },
+            {
+              "id": "hold-alert-title",
+              "name": "alert_message",
+              "value": "={{ 'HOLD ALERT: Impeller ' + ($json.body.image.id || $json.body.inspection_id) + ' scored ' + $json.body.stage2_defect.defective_probability + '. ' + $json.body.decision.next_action }}",
+              "type": "string"
+            },
+            {
+              "id": "hold-inspection-id",
+              "name": "inspection_id",
+              "value": "={{ $json.body.inspection_id }}",
+              "type": "string"
+            },
+            {
+              "id": "hold-routed-to",
+              "name": "routed_to",
+              "value": "HOLD",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-1003-4000-8000-000000000003",
+      "name": "Supervisor Alert (Template)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        740,
+        140
+      ],
+      "notes": "Replace or connect to Slack, Telegram, or Email node using your n8n credentials."
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "esc-log-status",
+              "name": "escalation_logged",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "esc-inspection-id",
+              "name": "inspection_id",
+              "value": "={{ $json.inspection_id }}",
+              "type": "string"
+            },
+            {
+              "id": "esc-routed-to",
+              "name": "routed_to",
+              "value": "HOLD",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-1004-4000-8000-000000000004",
+      "name": "Escalation Log (Template)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        980,
+        140
+      ],
+      "notes": "Replace or append to Google Sheets / Postgres / Jira escalation log."
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "rev-queue-task",
+              "name": "review_task",
+              "value": "={{ 'Queue visual inspection for ' + ($json.body.image.id || $json.body.inspection_id) + ' (defect_score=' + $json.body.stage2_defect.defective_probability + ')' }}",
+              "type": "string"
+            },
+            {
+              "id": "rev-inspection-id",
+              "name": "inspection_id",
+              "value": "={{ $json.body.inspection_id }}",
+              "type": "string"
+            },
+            {
+              "id": "rev-routed-to",
+              "name": "routed_to",
+              "value": "MANUAL_REVIEW",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-1005-4000-8000-000000000005",
+      "name": "Review Station Queue (Template)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        740,
+        300
+      ],
+      "notes": "Replace with MES / Jira / Trello / Google Sheets review station task."
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "pass-telemetry-entry",
+              "name": "telemetry_record",
+              "value": "={{ 'PASS: ' + ($json.body.image.id || $json.body.inspection_id) + ' total_ms=' + $json.body.decision.total_latency_ms }}",
+              "type": "string"
+            },
+            {
+              "id": "pass-inspection-id",
+              "name": "inspection_id",
+              "value": "={{ $json.body.inspection_id }}",
+              "type": "string"
+            },
+            {
+              "id": "pass-routed-to",
+              "name": "routed_to",
+              "value": "PASS",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-1006-4000-8000-000000000006",
+      "name": "Production Telemetry Log (Template)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        740,
+        460
+      ],
+      "notes": "Replace with Google Sheets / Postgres / Timescale append node."
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "unsupp-camera-log",
+              "name": "camera_check_note",
+              "value": "={{ 'UNSUPPORTED input rejected at Stage 1: p_supp=' + $json.body.stage1_eligibility.supported_probability }}",
+              "type": "string"
+            },
+            {
+              "id": "unsupp-inspection-id",
+              "name": "inspection_id",
+              "value": "={{ $json.body.inspection_id }}",
+              "type": "string"
+            },
+            {
+              "id": "unsupp-routed-to",
+              "name": "routed_to",
+              "value": "UNSUPPORTED",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-1007-4000-8000-000000000007",
+      "name": "Camera / Input Check Log (Template)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        740,
+        620
+      ],
+      "notes": "Logs Stage 1 gatekeeper rejections for camera/fixture alignment review."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"received\": true, \"inspection_id\": $json.inspection_id, \"routed_to\": $json.routed_to } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a1b2c3d4-1008-4000-8000-000000000008",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1240,
+        360
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Route by QC Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by QC Decision": {
+      "main": [
+        [
+          {
+            "node": "Supervisor Alert (Template)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Review Station Queue (Template)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Production Telemetry Log (Template)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Camera / Input Check Log (Template)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supervisor Alert (Template)": {
+      "main": [
+        [
+          {
+            "node": "Escalation Log (Template)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalation Log (Template)": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Review Station Queue (Template)": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Production Telemetry Log (Template)": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Camera / Input Check Log (Template)": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
